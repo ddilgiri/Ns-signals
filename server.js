@@ -1766,6 +1766,49 @@ function isLotTooExpensive(stk) {
   return roughMinCost > SERVER_MAX_CAPITAL;
 }
 
+// ── F&O BAN LIST (2026-12-17) ────────────────────────────────────────────────
+// NSE's own daily ban-list file (authoritative; quantsapp etc. just mirror this).
+// Published once per trading day before market open. Cached, refreshed every 4h
+// (same TTL pattern as AUTOSCAN_LIST_TTL) — zero added cost per scan cycle.
+let BAN_LIST = new Set();
+let banListFetchTime = 0;
+const BAN_LIST_TTL = 14400000; // 4 hours
+const BAN_LIST_URL = "https://nsearchives.nseindia.com/content/fo/fo_secban.csv";
+
+async function getBanList() {
+  if (BAN_LIST.size && (Date.now() - banListFetchTime) < BAN_LIST_TTL) return BAN_LIST;
+  try {
+    const r = await axios.get(BAN_LIST_URL, {
+      timeout: 15000,
+      headers: { "User-Agent": "Mozilla/5.0" } // NSE blocks requests with no UA
+    });
+    // File format: one header line, then "SR,SYMBOL" rows (symbol in col 2, no header names).
+    const rows = String(r.data).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const syms = rows.slice(1) // skip header
+      .map(l => l.split(",")[1]?.trim().toUpperCase())
+      .filter(Boolean);
+    if (syms.length) {
+      BAN_LIST = new Set(syms);
+      banListFetchTime = Date.now();
+      log(`[BANLIST] Refreshed: ${syms.length} symbols in ban (${syms.slice(0,5).join(", ")}${syms.length>5?"…":""})`, "OK");
+    } else {
+      log(`[BANLIST] Fetch returned no symbols — keeping previous list (${BAN_LIST.size})`, "WARN");
+    }
+  } catch(e) {
+    log(`[BANLIST] Fetch failed, keeping previous list (${BAN_LIST.size}): ${e.message}`, "WARN");
+  }
+  return BAN_LIST;
+}
+
+app.get("/ban-list-status", (req, res) => {
+  res.json({
+    status: true,
+    count: BAN_LIST.size,
+    symbols: [...BAN_LIST],
+    lastFetch: banListFetchTime ? new Date(banListFetchTime).toISOString() : null
+  });
+});
+
 async function runServerScan() {
   if (!isAuthenticated()) return;
   if (serverScanRunning) return;
@@ -1774,7 +1817,10 @@ async function runServerScan() {
   serverScanRunning = true;
   try {
     const stockList = await getAutoscanStockList();
-    const allSyms = [...AUTOSCAN_IDX, ...stockList].filter(s => s.isIndex || !isLotTooExpensive(s));
+    const banList = await getBanList();
+    const allSyms = [...AUTOSCAN_IDX, ...stockList]
+      .filter(s => s.isIndex || !isLotTooExpensive(s))
+      .filter(s => s.isIndex || !banList.has(s.sym.toUpperCase()));
     // sort by last known score (hot stocks first), with jitter for variety
     const lastScore = {};
     SERVER_SIGNALS.forEach(s => { if (!lastScore[s.sym] || s.score > lastScore[s.sym]) lastScore[s.sym] = s.score; });
