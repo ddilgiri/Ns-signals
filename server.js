@@ -1768,15 +1768,20 @@ function isLotTooExpensive(stk) {
 
 // ── F&O BAN LIST (2026-12-17) ────────────────────────────────────────────────
 // NSE's own daily ban-list file (authoritative; quantsapp etc. just mirror this).
-// Published once per trading day before market open. Cached, refreshed every 4h
-// (same TTL pattern as AUTOSCAN_LIST_TTL) — zero added cost per scan cycle.
+// Published once per trading day before market open and fixed all session —
+// so this fetches once at startup, then once per calendar day (IST), not on
+// a rolling timer. Re-checked every scan cycle but only refetches on date change.
 let BAN_LIST = new Set();
-let banListFetchTime = 0;
-const BAN_LIST_TTL = 14400000; // 4 hours
+let banListFetchDateIST = null; // "YYYY-MM-DD" in IST of the last successful fetch
 const BAN_LIST_URL = "https://nsearchives.nseindia.com/content/fo/fo_secban.csv";
 
+function todayISTDateStr() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }); // YYYY-MM-DD
+}
+
 async function getBanList() {
-  if (BAN_LIST.size && (Date.now() - banListFetchTime) < BAN_LIST_TTL) return BAN_LIST;
+  const todayIST = todayISTDateStr();
+  if (BAN_LIST.size && banListFetchDateIST === todayIST) return BAN_LIST;
   try {
     const r = await axios.get(BAN_LIST_URL, {
       timeout: 15000,
@@ -1789,8 +1794,8 @@ async function getBanList() {
       .filter(Boolean);
     if (syms.length) {
       BAN_LIST = new Set(syms);
-      banListFetchTime = Date.now();
-      log(`[BANLIST] Refreshed: ${syms.length} symbols in ban (${syms.slice(0,5).join(", ")}${syms.length>5?"…":""})`, "OK");
+      banListFetchDateIST = todayIST;
+      log(`[BANLIST] Refreshed for ${todayIST}: ${syms.length} symbols in ban (${syms.slice(0,5).join(", ")}${syms.length>5?"…":""})`, "OK");
     } else {
       log(`[BANLIST] Fetch returned no symbols — keeping previous list (${BAN_LIST.size})`, "WARN");
     }
@@ -1805,7 +1810,7 @@ app.get("/ban-list-status", (req, res) => {
     status: true,
     count: BAN_LIST.size,
     symbols: [...BAN_LIST],
-    lastFetch: banListFetchTime ? new Date(banListFetchTime).toISOString() : null
+    lastFetchDateIST: banListFetchDateIST
   });
 });
 
